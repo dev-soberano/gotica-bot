@@ -119,8 +119,26 @@ cfonts.say('Gotica Bot', { font: 'chrome', align: 'center', gradient: ['#ff4fcb'
 cfonts.say('feito por: Dev Soberano', { font: 'console', align: 'center', colors: ['cyan'] })
 
 const { state, saveCreds } = await useMultiFileAuthState(sessionPath)
-const { version } = await fetchLatestBaileysVersion();
-console.log(chalk.cyan(`📱 Usando versão do WhatsApp: ${version.join('.')}`))
+// O WhatsApp recusa conexao com versao de cliente desatualizada (405
+// client_too_old). Busca a revisao live servida pelo proprio WhatsApp,
+// com fallback para a versao do repositorio do Baileys.
+async function fetchWaWebVersion() {
+    try {
+        const res = await fetch('https://web.whatsapp.com/sw.js', {
+            headers: { 'cache-control': 'no-cache', 'user-agent': 'Mozilla/5.0' }
+        })
+        const texto = await res.text()
+        const m = texto.match(/client_revision\D+(\d+)/)
+        if (m) return { version: [2, 3000, Number(m[1])], isLatest: true }
+        console.log(chalk.yellow('[WA-VER] client_revision nao encontrado no sw.js'))
+    } catch (err) {
+        console.log(chalk.yellow('[WA-VER] Falha ao buscar versao live: ' + err.message))
+    }
+    return fetchLatestBaileysVersion()
+}
+
+const { version, isLatest } = await fetchWaWebVersion()
+console.log(chalk.cyan('Usando versao do WhatsApp: ' + version.join('.') + (isLatest ? ' (live)' : '')))
 
 const rl = readline.createInterface({ input: process.stdin, output: process.stdout })
 const question = (texto) => new Promise((resolver) => rl.question(texto, resolver))
@@ -219,6 +237,28 @@ const connectionOptions = {
 }
 global.conn = makeWASocket(connectionOptions);
 
+// --- [ CONEXÃO RÁPIDA / LIMPA ] ---
+// Listener registrado ANTES do carregamento dos plugins: o QR e o código
+// de pareamento aparecem na hora em que a opção é escolhida.
+let qrExposto = false
+global.conn.ev.on('connection.update', async ({ qr, connection }) => {
+    if (usePairingCode) {
+        if (!global.conn.authState?.creds?.registered && connection !== 'close') {
+            solicitarCodigoPareamento()
+        }
+        return
+    }
+    if (qr && !jaConectado && !qrExposto) {
+        qrExposto = true
+        console.log(chalk.bold.yellow("\n[!] Escaneie o QR Code abaixo para conectar:"))
+        try {
+            qrcodeTerminal.generate(qr, { small: true })
+        } catch (err) {
+            console.log(chalk.gray(`QR Data: ${qr}`))
+        }
+    }
+})
+
 // --- [ CÓDIGO DE PAREAMENTO ] ---
 // Pede o código direto (sem depender do evento connection.update, que
 // podia disparar ANTES de os listeners serem registrados, por causa do
@@ -231,7 +271,7 @@ async function solicitarCodigoPareamento(tentativa = 1) {
     if (tentativa === 1 && c.pairingCodeRequested) return
     c.pairingCodeRequested = true
 
-    await new Promise(r => setTimeout(r, 3000))
+    await new Promise(r => setTimeout(r, 800))
     if (c !== global.conn) return // socket foi trocado (reconexão), o novo cuida disso
     if (c.authState?.creds?.registered) return
 
@@ -945,7 +985,8 @@ global.reloadHandler = async function (restatConn) {
         }
 
         const sessaoOk = temSessaoValida(global.conn.authState?.creds)
-        if (qr && !usePairingCode && !sessaoOk) {
+        if (qr && !usePairingCode && !sessaoOk && !qrExposto) {
+            qrExposto = true
             console.log(chalk.bold.yellow("\n[!] Escaneie o QR Code abaixo para conectar:"))
             try {
                 qrcodeTerminal.generate(qr, { small: true })
