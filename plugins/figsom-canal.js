@@ -365,6 +365,7 @@ async function cmdEnviar(m, conn, args, usedPrefix, command, num) {
 
         let stickerBuf = null
         let audioBuf = null
+        let embRaw = null // audioMessage original recebido (mídia do próprio WA)
         let isAnim = false
 
         // 1) figurinha respondida — o WhatsApp NÃO copia o áudio na resposta
@@ -377,7 +378,6 @@ async function cmdEnviar(m, conn, args, usedPrefix, command, num) {
             const embDireto =
                 rq?.stickerMessage?.audioMessage ||
                 q.mediaMessage?.stickerMessage?.audioMessage ||
-                q.audioMessage ||
                 null
             const cacheHit = !embDireto && q.id ? somCache.get(q.id) : null
             const emb = embDireto || (cacheHit ? cacheHit.audio : null)
@@ -385,15 +385,10 @@ async function cmdEnviar(m, conn, args, usedPrefix, command, num) {
                 `[figsom-canal][dbg] quoted sticker | mtype=${q.mtype} | audioRaw=${!!embDireto}` +
                 ` | cache=${!!cacheHit} | isAnim=${isAnim}`
             )
-            if (emb) {
-                try {
-                    const raw = await baixarAudio(emb)
-                    if (raw?.length) audioBuf = await toSoundStickerAudio(raw, emb.mimetype || 'audio/ogg')
-                } catch (e) {
-                    console.error('[figsom-canal] audio embutido:', e.message)
-                }
-            }
-            if (!audioBuf) {
+            // reutiliza a mídia original do WhatsApp (sem re-upload — o
+            // re-upload nosso não reproduzia no destinatário)
+            if (emb) embRaw = emb
+            if (!embRaw) {
                 // sem fonte de áudio: não envia agora — espera a figurinha direto
                 pendentes.set(m.sender, { num, until: Date.now() + PENDENTE_MS })
                 await m.react('⏳').catch(() => {})
@@ -481,16 +476,30 @@ async function cmdEnviar(m, conn, args, usedPrefix, command, num) {
         }
 
         const content = { sticker: stickerBuf, isAnimated: isAnim }
-        if (audioBuf) content.stickerAudio = audioBuf
+        const temSom = !!(embRaw || audioBuf)
+        if (embRaw) content.stickerAudioRaw = embRaw
+        else if (audioBuf) content.stickerAudio = audioBuf
 
-        await conn.sendMessage(alvo.jid, content)
+        try {
+            await conn.sendMessage(alvo.jid, content)
+        } catch (eSend) {
+            // fallback: se a mídia original não aceitar, baixa e re-encoda
+            if (!embRaw) throw eSend
+            console.error('[figsom-canal] envio com audio raw falhou, re-upload:', eSend.message)
+            delete content.stickerAudioRaw
+            const raw = await baixarAudio(embRaw)
+            const som = raw?.length ? await toSoundStickerAudio(raw, embRaw.mimetype || 'audio/ogg') : null
+            if (!som?.length) throw eSend
+            content.stickerAudio = som
+            await conn.sendMessage(alvo.jid, content)
+        }
 
         await m.react('✅')
         if (m.chat !== alvo.jid) {
             m.reply(
-                `✅ *Figurinha com som enviada ao canal ${num}!*\n\n` +
+                `✅ *Figurinha${temSom ? ' com som' : ''} enviada ao canal ${num}!*\n\n` +
                 `📛 ${nomeTxt(alvo.nome) || 'Sem nome'}\n🆔 \`${alvo.jid}\`` +
-                (audioBuf ? '' : '\n⚠️ _Figurinha sem áudio (a original não tinha som)_')
+                (temSom ? '' : '\n⚠️ _Figurinha sem áudio (a original não tinha som)_')
             )
         }
     } catch (e) {
@@ -560,28 +569,31 @@ handler.before = async function (m, ctx) {
         const stickerBuf = await m.download()
         if (!stickerBuf) return
 
-        let audioBuf = null
+        // reutiliza a mídia original do WhatsApp (sem re-upload)
         const emb = m.msg.audioMessage
-        if (emb) {
-            try {
-                const raw = await baixarAudio(emb)
-                if (raw?.length) audioBuf = await toSoundStickerAudio(raw, emb.mimetype || 'audio/ogg')
-            } catch (e) {
-                console.error('[figsom-canal] audio direto:', e.message)
-            }
-        }
-
         const content = { sticker: stickerBuf, isAnimated: !!m.msg.isAnimated }
-        if (audioBuf) content.stickerAudio = audioBuf
-        await conn.sendMessage(alvo.jid, content)
+        if (emb) content.stickerAudioRaw = emb
+        try {
+            await conn.sendMessage(alvo.jid, content)
+        } catch (eSend) {
+            if (!emb) throw eSend
+            console.error('[figsom-canal] audio raw falhou, re-upload:', eSend.message)
+            delete content.stickerAudioRaw
+            const raw = await baixarAudio(emb)
+            const som = raw?.length ? await toSoundStickerAudio(raw, emb.mimetype || 'audio/ogg') : null
+            if (!som?.length) throw eSend
+            content.stickerAudio = som
+            await conn.sendMessage(alvo.jid, content)
+        }
+        const temSom = !!emb
 
         await m.react('✅').catch(() => {})
         m.reply(
-            `✅ *Figurinha${audioBuf ? ' com som' : ''} enviada ao canal ${p.num}!*\n\n` +
+            `✅ *Figurinha${temSom ? ' com som' : ''} enviada ao canal ${p.num}!*\n\n` +
             `📛 ${nomeTxt(alvo.nome) || 'Sem nome'}\n🆔 \`${alvo.jid}\`` +
-            (audioBuf ? '' : '\n⚠️ _Essa não tinha áudio_')
+            (temSom ? '' : '\n⚠️ _Essa não tinha áudio_')
         ).catch(() => {})
-        console.log(`[figsom-canal] enviado via 2o passo → canal ${p.num} (audio=${!!audioBuf})`)
+        console.log(`[figsom-canal] enviado via 2o passo → canal ${p.num} (audio=${temSom})`)
     } catch (e) {
         console.error('[figsom-canal][before]', e)
     }
