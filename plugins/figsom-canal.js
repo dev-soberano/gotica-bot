@@ -500,6 +500,19 @@ let handler = async (m, { conn, args, usedPrefix, command }) => {
 // tracker cedo (caso o global.conn já exista no load do plugin)
 if (global.conn) asegurarTracker(global.conn)
 
+// Observa figurinhas recebidas DIRETO (sem ser em resposta) para descobrir
+// se o campo de áudio (26) chega do WhatsApp e em qual formato
+handler.before = async function (m) {
+    try {
+        if (m?.mtype !== 'stickerMessage' || !m.msg) return
+        const allKeys = m.message ? Object.keys(m.message).join(',') : '-'
+        console.log(
+            `[figsom-canal][stk-direto] audio=${!!m.msg.audioMessage} mim=${m.msg.mimetype}` +
+            ` | msgKeys=${allKeys} | stkKeys=${Object.keys(m.msg).join(',')}`
+        )
+    } catch {}
+}
+
 handler.help = ['listacanal', 'figsom1', 'setcanalfig']
 handler.tags = ['sticker']
 handler.command = /^(listacanal|listcanal|setcanalfig|addcanal|(?:figsom|fsom)\d+)$/i
