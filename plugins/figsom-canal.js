@@ -476,23 +476,49 @@ async function cmdEnviar(m, conn, args, usedPrefix, command, num) {
             return m.reply(`❌ Não consegui baixar a figurinha. Responda uma figurinha com som com *${usedPrefix + command}*.`)
         }
 
+        const isNews = String(alvo.jid).endsWith('@newsletter')
         const content = { sticker: stickerBuf, isAnimated: isAnim }
-        const temSom = !!(embRaw || audioBuf)
-        if (embRaw) content.stickerAudioRaw = embRaw
-        else if (audioBuf) content.stickerAudio = audioBuf
+        let temSom = !!(embRaw || audioBuf)
+
+        if (isNews) {
+            // Canal: o WhatsApp só reproduz áudio enviado como mídia própria
+            // do post (estilo newsletter). A referência da mídia original de
+            // outro chat toca só pra quem já tem ela salva no aparelho —
+            // os demais recebem "não foi possível reproduzir".
+            if (embRaw && !audioBuf) {
+                try {
+                    const raw = await baixarAudio(embRaw)
+                    if (raw?.length) audioBuf = await toSoundStickerAudio(raw, embRaw.mimetype || 'audio/ogg')
+                } catch (eDl) {
+                    console.error('[figsom-canal] download do audio original:', eDl.message)
+                }
+            }
+            if (audioBuf) content.stickerAudio = audioBuf
+            temSom = !!audioBuf
+        } else if (embRaw) {
+            content.stickerAudioRaw = embRaw
+        } else if (audioBuf) {
+            content.stickerAudio = audioBuf
+        }
 
         try {
             await conn.sendMessage(alvo.jid, content)
         } catch (eSend) {
-            // fallback: se a mídia original não aceitar, baixa e re-encoda
+            console.error('[figsom-canal] envio falhou, tenta alternativa:', eSend.message)
             if (!embRaw) throw eSend
-            console.error('[figsom-canal] envio com audio raw falhou, re-upload:', eSend.message)
-            delete content.stickerAudioRaw
-            const raw = await baixarAudio(embRaw)
-            const som = raw?.length ? await toSoundStickerAudio(raw, embRaw.mimetype || 'audio/ogg') : null
-            if (!som?.length) throw eSend
-            content.stickerAudio = som
-            await conn.sendMessage(alvo.jid, content)
+            if (isNews && !content.stickerAudioRaw) {
+                // mídia própria falhou → último recurso: referência original
+                content.stickerAudioRaw = embRaw
+                temSom = true
+                await conn.sendMessage(alvo.jid, content)
+            } else if (!isNews && content.stickerAudioRaw) {
+                delete content.stickerAudioRaw
+                const raw = await baixarAudio(embRaw)
+                const som = raw?.length ? await toSoundStickerAudio(raw, embRaw.mimetype || 'audio/ogg') : null
+                if (!som?.length) throw eSend
+                content.stickerAudio = som
+                await conn.sendMessage(alvo.jid, content)
+            } else throw eSend
         }
 
         await m.react('✅')
@@ -577,23 +603,43 @@ handler.before = async function (m, ctx) {
         const stickerBuf = await m.download()
         if (!stickerBuf) return
 
-        // reutiliza a mídia original do WhatsApp (sem re-upload)
+        // mídia própria do post (canal) ou referência original (fora de canal)
         const emb = m.msg.audioMessage
+        const isNews = String(alvo.jid).endsWith('@newsletter')
         const content = { sticker: stickerBuf, isAnimated: !!m.msg.isAnimated }
-        if (emb) content.stickerAudioRaw = emb
+        let temSom = false
+        if (isNews && emb) {
+            // canal: precisa de mídia própria do post — baixa e re-encoda
+            try {
+                const raw = await baixarAudio(emb)
+                if (raw?.length) content.stickerAudio = await toSoundStickerAudio(raw, emb.mimetype || 'audio/ogg')
+            } catch (eDl) {
+                console.error('[figsom-canal] download do audio (2o passo):', eDl.message)
+            }
+            temSom = !!content.stickerAudio
+        } else if (emb) {
+            content.stickerAudioRaw = emb
+            temSom = true
+        }
         try {
             await conn.sendMessage(alvo.jid, content)
         } catch (eSend) {
             if (!emb) throw eSend
-            console.error('[figsom-canal] audio raw falhou, re-upload:', eSend.message)
-            delete content.stickerAudioRaw
-            const raw = await baixarAudio(emb)
-            const som = raw?.length ? await toSoundStickerAudio(raw, emb.mimetype || 'audio/ogg') : null
-            if (!som?.length) throw eSend
-            content.stickerAudio = som
-            await conn.sendMessage(alvo.jid, content)
+            console.error('[figsom-canal] envio (2o passo) falhou, alternativa:', eSend.message)
+            if (isNews && !content.stickerAudioRaw) {
+                content.stickerAudioRaw = emb
+                temSom = true
+                await conn.sendMessage(alvo.jid, content)
+            } else if (!isNews && content.stickerAudioRaw) {
+                delete content.stickerAudioRaw
+                const raw = await baixarAudio(emb)
+                const som = raw?.length ? await toSoundStickerAudio(raw, emb.mimetype || 'audio/ogg') : null
+                if (!som?.length) throw eSend
+                content.stickerAudio = som
+                temSom = true
+                await conn.sendMessage(alvo.jid, content)
+            } else throw eSend
         }
-        const temSom = !!emb
 
         await m.react('✅').catch(() => {})
         m.reply(
