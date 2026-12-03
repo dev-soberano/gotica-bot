@@ -29,9 +29,36 @@ const MAX_VIDEO_SECONDS = 10
 // Cache de figurinhas com som já recebidas (id da mensagem -> áudio cru)
 // O WhatsApp não repassa o áudio na mensagem de resposta (campo 134 some do
 // quotedMessage), então guardamos o original visto para recuperar o som.
-// Fica no globalThis para sobreviver a hot-reload dos plugins (mesmo Map).
+// Fica no globalThis (hot-reload) E é persistido em disco (sobrevive a restart).
 const somCache = globalThis.__somCache = globalThis.__somCache || new Map()
-const MAX_SOM_CACHE = 200
+const MAX_SOM_CACHE = 500
+const SOM_CACHE_FILE = path.join(process.cwd(), 'src', 'dados', 'som-cache.json')
+const SOM_CACHE_TTL = 30 * 24 * 60 * 60 * 1000 // 30 dias
+
+function carregarSomCache() {
+    if (somCache.size || !fs.existsSync(SOM_CACHE_FILE)) return
+    try {
+        const arr = JSON.parse(fs.readFileSync(SOM_CACHE_FILE, 'utf-8'))
+        const agora = Date.now()
+        for (const e of Array.isArray(arr) ? arr : []) {
+            if (e?.id && e?.audio && (!e.t || agora - e.t < SOM_CACHE_TTL)) somCache.set(e.id, e)
+        }
+        if (somCache.size) console.log(`[figsom-canal] som-cache carregado: ${somCache.size} entradas`)
+    } catch (err) {
+        console.error('[figsom-canal] som-cache load:', err.message)
+    }
+}
+
+function salvarSomCache() {
+    try {
+        const arr = [...somCache].map(([id, v]) => ({ id, audio: v.audio, t: v.t || Date.now() }))
+        fs.writeFileSync(SOM_CACHE_FILE, JSON.stringify(arr), 'utf-8')
+    } catch (err) {
+        console.error('[figsom-canal] som-cache save:', err.message)
+    }
+}
+
+carregarSomCache()
 
 // Fluxo em 2 passos: !figsomN pediu -> usuário manda a figurinha direto
 const pendentes = globalThis.__somPendentes = globalThis.__somPendentes || new Map() // sender -> { num, until }
@@ -118,8 +145,9 @@ function asegurarTracker(conn) {
                     // depois, quando o usuário responder com !figsomN)
                     const st = msg?.message?.stickerMessage
                     if (st?.audioMessage && msg?.key?.id) {
-                        somCache.set(msg.key.id, { audio: { ...st.audioMessage } })
+                        somCache.set(msg.key.id, { audio: { ...st.audioMessage }, t: Date.now() })
                         while (somCache.size > MAX_SOM_CACHE) somCache.delete(somCache.keys().next().value)
+                        salvarSomCache()
                     }
                     const jid = msg?.key?.remoteJid
                     if (jid && String(jid).endsWith('@newsletter')) addCanal(jid, 'tracker')
@@ -580,10 +608,12 @@ handler.before = async function (m, ctx) {
         )
 
         // cacheia o áudio de TODA figurinha com som recebida — o before() roda
-        // em toda mensagem (sobrevive a restart), não depende do tracker upsert
+        // em toda mensagem (não depende do tracker upsert) e agora persiste
+        // em disco (sobrevive a restart)
         if (m.msg.audioMessage && m.id) {
-            somCache.set(m.id, { audio: { ...m.msg.audioMessage } })
+            somCache.set(m.id, { audio: { ...m.msg.audioMessage }, t: Date.now() })
             while (somCache.size > MAX_SOM_CACHE) somCache.delete(somCache.keys().next().value)
+            salvarSomCache()
         }
 
         const p = pendentes.get(m.sender)
