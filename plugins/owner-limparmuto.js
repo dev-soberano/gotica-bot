@@ -11,12 +11,18 @@ let handler = async (m, { conn }) => {
     let users = global.db.data.users
     let contagem = 0
 
-    // Percorre todos os usuários e remove o muto
+    // Percorre todos os usuários e remove o muto (global legado + por grupo)
     Object.keys(users).forEach(jid => {
+        let mudou = false
         if (users[jid].muto) {
             users[jid].muto = false
-            contagem++
+            mudou = true
         }
+        if (users[jid].mutoGrupos && Object.keys(users[jid].mutoGrupos).length) {
+            users[jid].mutoGrupos = {}
+            mudou = true
+        }
+        if (mudou) contagem++
     })
 
     // Força a gravação no banco de dados 💫
