@@ -1,0 +1,476 @@
+/**
+ * ╔═╗ ╔═╗ ╔╦╗ ╦ ╔═╗ ╔═╗      ╔╗  ╔═╗ ╔╦╗
+ * ║ ╦ ║ ║  ║  ║ ║   ╠═╣      ╠╩╗ ║ ║  ║ 
+ * ╚═╝ ╚═╝  ╩  ╩ ╚═╝ ╩ ╩      ╚═╝ ╚═╝  ╩ ╩
+ * @author Leandro Rocha / Dev Soberano
+ * @project Gotica Bot — Canais × Figurinha com áudio
+ *
+ *  !listacanal            lista numerada dos canais onde o bot é admin
+ *  !figsom< N >           responde uma figurinha com som → envia pro canal N
+ *  !setcanalfig <link>    adiciona um canal ao registro manualmente
+ */
+
+import fs from 'fs'
+import path from 'path'
+import axios from 'axios'
+import { downloadContentFromMessage } from '@whiskeysockets/baileys'
+import { sticker } from '../lib/sticker.js'
+import {
+    toSoundStickerAudio,
+    toAnimatedWebP,
+    needsAnimation,
+    extrairAudioDoVideo
+} from './figsom.js'
+
+const DATA_FILE = path.join(process.cwd(), 'src', 'dados', 'canais.json')
+const MAX_AUDIO_SECONDS = 10
+const MAX_VIDEO_SECONDS = 10
+
+// Sementes: canais que o bot já recebeu mensagem (vistos nos logs)
+const SEEDS = [
+    '120363200367779016@newsletter',
+    '120363381438639109@newsletter',
+    '120363385575732237@newsletter',
+    '120363410475733004@newsletter',
+    '120363412087740925@newsletter',
+    '120363412547537541@newsletter',
+    '120363416840323210@newsletter',
+    '120363421675831119@newsletter',
+    '120363423102383946@newsletter',
+    '120363426241392511@newsletter',
+    '120363427720825084@newsletter',
+    '120363430111471964@newsletter',
+    '120363430360988092@newsletter'
+]
+
+// ---------- registro em disco ----------
+
+function readData() {
+    try {
+        if (!fs.existsSync(DATA_FILE)) return { canais: [], lista: [] }
+        const d = JSON.parse(fs.readFileSync(DATA_FILE, 'utf-8'))
+        return {
+            canais: Array.isArray(d.canais) ? d.canais : [],
+            lista: Array.isArray(d.lista) ? d.lista : [],
+            listaEm: d.listaEm || null
+        }
+    } catch {
+        return { canais: [], lista: [] }
+    }
+}
+
+function writeData(d) {
+    try {
+        const dir = path.dirname(DATA_FILE)
+        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
+        fs.writeFileSync(DATA_FILE, JSON.stringify(d, null, 2), 'utf-8')
+        return true
+    } catch (e) {
+        console.error('[canais] write:', e.message)
+        return false
+    }
+}
+
+let conhecidos = null
+function conhecidosSet() {
+    if (!conhecidos) conhecidos = new Set((readData().canais || []).map(c => c.jid))
+    return conhecidos
+}
+
+function addCanal(jid, fonte, nome) {
+    if (!jid || !String(jid).endsWith('@newsletter')) return false
+    const set = conhecidosSet()
+    if (set.has(jid)) return false
+    set.add(jid)
+    try {
+        const d = readData() // lê fresco para não perder outras escritas
+        d.canais = d.canais || []
+        d.canais.push({ jid: String(jid), nome: nome || '', fonte: fonte || 'tracker', vistoEm: new Date().toISOString() })
+        return writeData(d)
+    } catch (e) {
+        console.error('[canais] add:', e.message)
+        return false
+    }
+}
+
+// ---------- tracker: canais que o bot recebe ----------
+
+function asegurarTracker(conn) {
+    try {
+        if (!conn || !conn.ev || conn._canalTracker) return
+        conn._canalTracker = true
+        conn.ev.on('messages.upsert', ({ messages, type }) => {
+            if (type !== 'notify' || !Array.isArray(messages)) return
+            for (const msg of messages) {
+                try {
+                    const jid = msg?.key?.remoteJid
+                    if (jid && String(jid).endsWith('@newsletter')) addCanal(jid, 'tracker')
+                    const c =
+                        msg?.message?.extendedTextMessage?.contextInfo ||
+                        msg?.message?.imageMessage?.contextInfo ||
+                        msg?.message?.videoMessage?.contextInfo ||
+                        msg?.message?.stickerMessage?.contextInfo ||
+                        msg?.message?.audioMessage?.contextInfo
+                    const fwd = c?.forwardedNewsletterMessageInfo?.newsletterJid
+                    if (fwd && String(fwd).endsWith('@newsletter')) addCanal(fwd, 'forward')
+                } catch {}
+            }
+        })
+    } catch (e) {
+        console.error('[canais] tracker:', e.message)
+    }
+}
+
+// ---------- metadados ----------
+
+async function fetchMeta(conn, jid) {
+    try {
+        let r = await conn.newsletterMetadata('jid', jid)
+        if (r) return r
+    } catch {}
+    try {
+        return await conn.newsletterMetadata('jid', String(jid).split('@')[0])
+    } catch {
+        return null
+    }
+}
+
+async function resolverCanal(conn, input) {
+    const raw = String(input || '').trim()
+    if (!raw) return null
+    if (raw.endsWith('@newsletter')) {
+        return { jid: raw, meta: await fetchMeta(conn, raw) }
+    }
+    const match = raw.match(/channel\/([A-Za-z0-9_-]+)/i)
+    const code = match ? match[1] : raw
+    try {
+        const meta = await conn.newsletterMetadata('invite', code)
+        if (meta?.id) return { jid: meta.id, meta }
+    } catch {}
+    return null
+}
+
+function papelDe(meta) {
+    return String(meta?.viewer_metadata?.role || '').toUpperCase()
+}
+
+function inscritosDe(meta) {
+    return meta?.subscribers ?? meta?.thread_metadata?.subscribers_count ?? null
+}
+
+async function mapLimit(items, limit, fn) {
+    const out = new Array(items.length)
+    let i = 0
+    const workers = Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, async () => {
+        while (i < items.length) {
+            const idx = i++
+            out[idx] = await fn(items[idx], idx)
+        }
+    })
+    await Promise.all(workers)
+    return out
+}
+
+// ---------- mídia ----------
+
+function mediaInfo(msg) {
+    const m = msg?.msg || msg || {}
+    const mime = String(m.mimetype || msg?.mediaType || '').toLowerCase()
+    const tipo = String(msg?.mediaType || msg?.mtype || '').toLowerCase()
+    return {
+        mime,
+        isImage: /webp|image|video|gif|sticker/.test(mime) || /image|video|sticker/.test(tipo),
+        isAudio: (/audio|ptt|voice|ogg|mpeg|webm|wav/.test(mime) || /audio/.test(tipo)) && !/video/.test(mime)
+    }
+}
+
+async function downloadUrl(url) {
+    const res = await axios.get(url, { responseType: 'arraybuffer', timeout: 30000 })
+    return Buffer.from(res.data)
+}
+
+async function baixarAudio(msg) {
+    const stream = await downloadContentFromMessage(msg, 'audio')
+    const chunks = []
+    for await (const chunk of stream) chunks.push(chunk)
+    return Buffer.concat(chunks)
+}
+
+// ---------- comandos ----------
+
+async function cmdListar(m, conn, usedPrefix) {
+    await m.react('⏳')
+    asegurarTracker(conn)
+
+    const data = readData()
+    const candidatos = [...new Set([...SEEDS, ...(data.canais || []).map(c => c.jid)])]
+    let primeirasKeys = null
+
+    const resultados = await mapLimit(candidatos, 4, async jid => {
+        try {
+            const meta = await fetchMeta(conn, jid)
+            if (!meta?.id) return { jid, status: 'sem-meta' }
+            if (!primeirasKeys) primeirasKeys = Object.keys(meta).join(',')
+            return {
+                jid: meta.id,
+                nome: meta.name || 'Sem nome',
+                inscritos: inscritosDe(meta),
+                papel: papelDe(meta)
+            }
+        } catch (e) {
+            return { jid, status: 'erro', erro: e.message }
+        }
+    })
+
+    const falhas = resultados.filter(r => r.status)
+    const visiveis = resultados.filter(r => !r.status)
+    // ADMIN/OWNER confirmados + sem dado de papel (exibidos com ⚠️)
+    const admins = visiveis.filter(r => r.papel !== 'SUBSCRIBER' && r.papel !== 'GUEST')
+    const ignorados = visiveis.length - admins.length
+
+    console.log(`[listacanal] ${admins.length}/${candidatos.length} admin | falhas=${falhas.length} | metaKeys: ${primeirasKeys || 'n/d'}`)
+
+    const d = readData()
+    d.lista = admins.map(({ jid, nome, inscritos, papel }) => ({ jid, nome, inscritos, papel }))
+    d.listaEm = new Date().toISOString()
+    writeData(d)
+
+    await m.react(admins.length ? '✅' : '❌')
+
+    if (!admins.length) {
+        return m.reply(
+            `📺 *CANAIS*\n\n❌ Nenhum canal encontrado onde o bot é admin.\n\n` +
+            `💡 Adicione um canal: ${usedPrefix}setcanalfig <link>\n` +
+            `_Registrados: ${candidatos.length}_`
+        )
+    }
+
+    let txt = `📺 *CANAIS — BOT É ADMIN* (${admins.length})\n\n`
+    admins.forEach((c, i) => {
+        const icone = c.papel === 'ADMIN' ? '✅' : c.papel === 'OWNER' ? '👑' : '⚠️'
+        const grupo = c.inscritos != null ? ` — 👥 ${c.inscritos}` : ''
+        txt += `${i + 1}. *${c.nome}*${grupo} ${icone}\n   \`${c.jid}\`\n`
+    })
+    txt += `\n💡 Responda uma *figurinha com som* com *${usedPrefix}figsom1* para enviar ao canal 1`
+    if (ignorados) txt += `\n_(${ignorados} canal(is) ignorado(s): não é admin)_`
+    if (falhas.length) txt += `\n_(${falhas.length} inacessível(is))_`
+    return m.reply(txt)
+}
+
+async function cmdAdd(m, conn, args, usedPrefix) {
+    if (!args[0]) {
+        const d = readData()
+        const total = new Set([...SEEDS, ...(d.canais || []).map(c => c.jid)]).size
+        return m.reply(
+            `📺 *REGISTRO DE CANAIS*\n\n` +
+            `📊 Conhecidos: ${total}\n📊 Na última lista: ${(d.lista || []).length}\n\n` +
+            `💡 *Uso:* ${usedPrefix}setcanalfig <link do canal>\n` +
+            `Depois: ${usedPrefix}listacanal`
+        )
+    }
+
+    await m.react('⏳')
+    const res = await resolverCanal(conn, args.join(' '))
+    if (!res) {
+        await m.react('❌')
+        return m.reply('❌ *Link/JID de canal inválido ou não encontrado.*')
+    }
+
+    const nome = res.meta?.name || ''
+    const papel = papelDe(res.meta)
+    const novo = addCanal(res.jid, 'manual', nome)
+
+    await m.react('✅')
+    return m.reply(
+        `✅ *Canal ${novo ? 'adicionado' : 'já estava no registro'}!*\n\n` +
+        `📛 Nome: ${nome || '—'}\n🆔 \`${res.jid}\`\n` +
+        (res.meta ? `👥 Inscritos: ${inscritosDe(res.meta) ?? '—'}\n` : '') +
+        (papel ? `👮 Papel do bot: ${papel}\n` : '') +
+        `\n💡 ${usedPrefix}listacanal para ver a lista numerada`
+    )
+}
+
+async function cmdEnviar(m, conn, args, usedPrefix, command, num) {
+    await m.react('⏳')
+    asegurarTracker(conn)
+
+    try {
+        const data = readData()
+        const lista = data.lista || []
+        const alvo = lista[num - 1]
+
+        if (!alvo) {
+            await m.react('❌')
+            if (!lista.length) {
+                return m.reply(`⚠️ *Sem lista de canais!*\n\nRode primeiro: ${usedPrefix}listacanal`)
+            }
+            return m.reply(`❌ *Canal ${num} não existe.* A lista tem ${lista.length} canal(is). ${usedPrefix}listacanal para atualizar.`)
+        }
+
+        // Revalida o papel antes de enviar (best-effort)
+        try {
+            const meta = await fetchMeta(conn, alvo.jid)
+            if (meta) {
+                const papel = papelDe(meta)
+                if (papel === 'SUBSCRIBER' || papel === 'GUEST') {
+                    await m.react('❌')
+                    return m.reply(`❌ *O bot não é mais admin de "${alvo.nome || alvo.jid}"* (papel: ${papel}).\nRode ${usedPrefix}listacanal.`)
+                }
+            }
+        } catch {}
+
+        const q = m.quoted
+        const qInfo = q ? mediaInfo(q) : { mime: '', isImage: false, isAudio: false }
+        const qMsg = q?.msg || {}
+        const mInfo = mediaInfo(m)
+
+        let stickerBuf = null
+        let audioBuf = null
+        let isAnim = false
+
+        // 1) figurinha respondida (com áudio embutido campo 26, ou sem)
+        if (q && (/webp/.test(qInfo.mime) || qMsg.audioMessage)) {
+            stickerBuf = await q.download()
+            isAnim = !!qMsg.isAnimated
+            if (qMsg.audioMessage) {
+                try {
+                    const raw = await baixarAudio(qMsg.audioMessage)
+                    if (raw?.length) audioBuf = await toSoundStickerAudio(raw, qMsg.audioMessage.mimetype || 'audio/ogg')
+                } catch (e) {
+                    console.error('[figsom-canal] audio embutido:', e.message)
+                }
+            }
+        } else {
+            // 2) fluxo igual ao !figsom (vídeo na legenda, áudio respondido + imagem, URLs)
+            let imageBuffer = null
+            let imageMime = ''
+            let audioMime = 'audio/ogg'
+
+            if (qInfo.isImage) {
+                imageBuffer = await q.download()
+                imageMime = qInfo.mime
+            } else if (qInfo.isAudio) {
+                audioBuf = await q.download()
+                audioMime = qInfo.mime
+            }
+
+            if (!imageBuffer && mInfo.isImage) {
+                imageBuffer = await m.download()
+                imageMime = mInfo.mime
+            }
+            if (!audioBuf && mInfo.isAudio) {
+                audioBuf = await m.download()
+                audioMime = mInfo.mime
+            }
+
+            const urls = args.filter(a => /^https?:\/\//i.test(a))
+            if (urls.length >= 2) {
+                if (!imageBuffer) {
+                    imageBuffer = await downloadUrl(urls[0])
+                    imageMime = /\.(mp4|m4v)($|\?)/i.test(urls[0]) ? 'video/mp4' : /\.(webm)($|\?)/i.test(urls[0]) ? 'video/webm' : ''
+                }
+                if (!audioBuf) {
+                    audioBuf = await downloadUrl(urls[1])
+                    audioMime = /\.mp3($|\?)/i.test(urls[1]) ? 'audio/mpeg' : 'audio/ogg'
+                }
+            } else if (urls.length === 1) {
+                const fetched = await downloadUrl(urls[0])
+                if (!imageBuffer) {
+                    imageBuffer = fetched
+                    imageMime = /\.(mp4|m4v)($|\?)/i.test(urls[0]) ? 'video/mp4' : /\.(webm)($|\?)/i.test(urls[0]) ? 'video/webm' : ''
+                } else if (!audioBuf) {
+                    audioBuf = fetched
+                    audioMime = /\.mp3($|\?)/i.test(urls[0]) ? 'audio/mpeg' : 'audio/ogg'
+                }
+            }
+
+            if (imageBuffer && !audioBuf) {
+                audioBuf = await extrairAudioDoVideo(imageBuffer, imageMime)
+                if (audioBuf) audioMime = 'audio/ogg'
+            }
+
+            if (!imageBuffer || !audioBuf) {
+                await m.react('❌')
+                return m.reply(
+                    `🎵 *FIGURINHA COM SOM → CANAL ${num}*\n\n` +
+                    `> Responda uma *figurinha com som* com *${usedPrefix + command}*\n` +
+                    `> Ou envie um *vídeo com som* com a legenda *${usedPrefix + command}*\n` +
+                    `> Ou responda a um *áudio/PTT* com uma *imagem/vídeo/GIF*\n\n` +
+                    `📺 Canal: *${alvo.nome || alvo.jid}*\n` +
+                    `Vídeo/GIF: até ${MAX_VIDEO_SECONDS}s. Áudio: até ${MAX_AUDIO_SECONDS}s.`
+                )
+            }
+
+            const packname = m.pushName || 'Soberano'
+            const author = 'Gótica Bot 💋'
+            isAnim = needsAnimation(imageBuffer)
+            stickerBuf = isAnim
+                ? await toAnimatedWebP(imageBuffer, packname, author)
+                : await sticker(imageBuffer, false, packname, author)
+            // normaliza o áudio para opus/ogg (mesmo caminho do !figsom)
+            audioBuf = await toSoundStickerAudio(audioBuf, audioMime)
+        }
+
+        if (!stickerBuf) {
+            await m.react('❌')
+            return m.reply(`❌ Não consegui baixar a figurinha. Responda uma figurinha com som com *${usedPrefix + command}*.`)
+        }
+
+        const content = { sticker: stickerBuf, isAnimated: isAnim }
+        if (audioBuf) content.stickerAudio = audioBuf
+
+        await conn.sendMessage(alvo.jid, content)
+
+        await m.react('✅')
+        if (m.chat !== alvo.jid) {
+            m.reply(
+                `✅ *Figurinha com som enviada ao canal ${num}!*\n\n` +
+                `📛 ${alvo.nome || 'Sem nome'}\n🆔 \`${alvo.jid}\`` +
+                (audioBuf ? '' : '\n⚠️ _Figurinha sem áudio (a original não tinha som)_')
+            )
+        }
+    } catch (e) {
+        console.error('[figsom-canal]', e)
+        await m.react('❌')
+        m.reply(`*❌ ERRO:* não consegui enviar ao canal ${num}.\n_${e.message}_`)
+    }
+}
+
+// ---------- handler ----------
+
+let handler = async (m, { conn, args, usedPrefix, command }) => {
+    const cmd = String(command || '').toLowerCase()
+
+    try {
+        if (cmd === 'listacanal' || cmd === 'listcanal') {
+            return await cmdListar(m, conn, usedPrefix)
+        }
+
+        if (cmd === 'setcanalfig' || cmd === 'addcanal') {
+            return await cmdAdd(m, conn, args, usedPrefix)
+        }
+
+        const match = cmd.match(/^(?:figsom|fsom)(\d+)$/)
+        if (match) {
+            const num = parseInt(match[1], 10)
+            if (!num || num < 1) {
+                return m.reply(`❌ Número de canal inválido. Use ${usedPrefix}listacanal.`)
+            }
+            return await cmdEnviar(m, conn, args, usedPrefix, command, num)
+        }
+    } catch (e) {
+        console.error('[figsom-canal]', e)
+        await m.react('❌').catch(() => {})
+        m.reply(`*❌ ERRO:* ${e.message}`)
+    }
+}
+
+// tracker cedo (caso o global.conn já exista no load do plugin)
+if (global.conn) asegurarTracker(global.conn)
+
+handler.help = ['listacanal', 'figsom1', 'setcanalfig']
+handler.tags = ['sticker']
+handler.command = /^(listacanal|listcanal|setcanalfig|addcanal|(?:figsom|fsom)\d+)$/i
+handler.rowner = true
+
+export default handler
