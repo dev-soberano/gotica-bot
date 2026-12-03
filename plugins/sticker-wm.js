@@ -9,6 +9,25 @@
 
 import { addExif } from '../lib/sticker.js';
 
+// Áudio original da figurinha respondida: o WhatsApp não copia o som na
+// resposta (campo 134), então tenta o quoted cru e depois o cache global
+// preenchido pelo figsom-canal quando a figurinha passa pelo bot.
+function audioOriginal(m) {
+  try {
+    const msg = m?.message || {}
+    for (const k of Object.keys(msg)) {
+      const st = msg[k]?.contextInfo?.quotedMessage?.stickerMessage
+      if (st?.audioMessage) return st.audioMessage
+    }
+  } catch {}
+  try {
+    const id = m?.quoted?.id
+    const hit = id && globalThis.__somCache?.get(id)
+    if (hit?.audio) return hit.audio
+  } catch {}
+  return null
+}
+
 let cooldowns = {}
 const TARGET_JID_DONO = '240041947357401@lid'
 const DONO_PHONE = '556391330669'
@@ -41,7 +60,13 @@ let handler = async (m, { conn, usedPrefix, command }) => {
 
     const exif = await addExif(stikerBuffer, packname, author);
 
-    await conn.sendMessage(m.chat, { sticker: exif }, { quoted: m });
+    // Mantém o som: anexa o audioMessage original do WhatsApp (mesma mídia,
+    // sem re-upload). Se o quoted não tiver, recupera pelo cache (figsom-canal).
+    const content = { sticker: exif }
+    const emb = audioOriginal(m)
+    if (emb) content.stickerAudioRaw = emb
+
+    await conn.sendMessage(m.chat, content, { quoted: m });
     await m.react('✅')
 
   } catch (e) {
