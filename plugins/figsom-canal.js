@@ -26,6 +26,16 @@ const DATA_FILE = path.join(process.cwd(), 'src', 'dados', 'canais.json')
 const MAX_AUDIO_SECONDS = 10
 const MAX_VIDEO_SECONDS = 10
 
+// Cache de figurinhas com som já recebidas (id da mensagem -> áudio cru)
+// O WhatsApp não repassa o áudio na mensagem de resposta (campo 134 some do
+// quotedMessage), então guardamos o original visto para recuperar o som.
+const somCache = new Map()
+const MAX_SOM_CACHE = 200
+
+// Fluxo em 2 passos: !figsomN pediu -> usuário manda a figurinha direto
+const pendentes = new Map() // sender -> { num, until }
+const PENDENTE_MS = 5 * 60 * 1000
+
 // Sementes: canais que o bot já recebeu mensagem (vistos nos logs)
 const SEEDS = [
     '120363200367779016@newsletter',
@@ -103,6 +113,13 @@ function asegurarTracker(conn) {
             if (type !== 'notify' || !Array.isArray(messages)) return
             for (const msg of messages) {
                 try {
+                    // guarda figurinha com som recebida (para recuperar o áudio
+                    // depois, quando o usuário responder com !figsomN)
+                    const st = msg?.message?.stickerMessage
+                    if (st?.audioMessage && msg?.key?.id) {
+                        somCache.set(msg.key.id, { audio: { ...st.audioMessage } })
+                        while (somCache.size > MAX_SOM_CACHE) somCache.delete(somCache.keys().next().value)
+                    }
                     const jid = msg?.key?.remoteJid
                     if (jid && String(jid).endsWith('@newsletter')) addCanal(jid, 'tracker')
                     const c =
@@ -350,19 +367,23 @@ async function cmdEnviar(m, conn, args, usedPrefix, command, num) {
         let audioBuf = null
         let isAnim = false
 
-        // 1) figurinha respondida (com áudio embutido campo 26, ou sem)
+        // 1) figurinha respondida — o WhatsApp NÃO copia o áudio na resposta
+        // (campo 134 some do quotedMessage): tenta o próprio quoted → cache do
+        // original (mesmo stanzaId) → senão pede o envio direto (2º passo)
         if (q && (/webp/.test(qInfo.mime) || q.mtype === 'stickerMessage')) {
             stickerBuf = await q.download()
             isAnim = !!q.isAnimated
             const rq = quotedRaw(m)
-            const emb =
+            const embDireto =
                 rq?.stickerMessage?.audioMessage ||
                 q.mediaMessage?.stickerMessage?.audioMessage ||
                 q.audioMessage ||
                 null
+            const cacheHit = !embDireto && q.id ? somCache.get(q.id) : null
+            const emb = embDireto || (cacheHit ? cacheHit.audio : null)
             console.log(
-                `[figsom-canal][dbg] quoted sticker | mtype=${q.mtype} | audioRaw=${!!rq?.stickerMessage?.audioMessage}` +
-                ` | audioJson=${!!q.audioMessage} | isAnim=${isAnim} | qKeys=${Object.keys(q).slice(0, 18).join(',')}`
+                `[figsom-canal][dbg] quoted sticker | mtype=${q.mtype} | audioRaw=${!!embDireto}` +
+                ` | cache=${!!cacheHit} | isAnim=${isAnim}`
             )
             if (emb) {
                 try {
@@ -371,6 +392,17 @@ async function cmdEnviar(m, conn, args, usedPrefix, command, num) {
                 } catch (e) {
                     console.error('[figsom-canal] audio embutido:', e.message)
                 }
+            }
+            if (!audioBuf) {
+                // sem fonte de áudio: não envia agora — espera a figurinha direto
+                pendentes.set(m.sender, { num, until: Date.now() + PENDENTE_MS })
+                await m.react('⏳').catch(() => {})
+                return m.reply(
+                    `🎧 *FIGURINHA COM SOM → CANAL ${num}*\n\n` +
+                    `Essa figurinha chegou *sem áudio* na resposta — o WhatsApp não repassa o som quando você responde.\n\n` +
+                    `👉 *Manda a figurinha com som direto pra mim* (sem responder nada) em até 5 min que eu envio pro canal ${num}.\n\n` +
+                    `📺 Canal: *${nomeTxt(alvo.nome) || alvo.jid}*`
+                )
             }
         } else {
             // 2) fluxo igual ao !figsom (vídeo na legenda, áudio respondido + imagem, URLs)
@@ -500,9 +532,9 @@ let handler = async (m, { conn, args, usedPrefix, command }) => {
 // tracker cedo (caso o global.conn já exista no load do plugin)
 if (global.conn) asegurarTracker(global.conn)
 
-// Observa figurinhas recebidas DIRETO (sem ser em resposta) para descobrir
-// se o campo de áudio (26) chega do WhatsApp e em qual formato
-handler.before = async function (m) {
+// Observa figurinhas recebidas DIRETO (sem ser em resposta) e consome o
+// fluxo em 2 passos: !figsomN pediu -> figurinha direto chega -> envia
+handler.before = async function (m, ctx) {
     try {
         if (m?.mtype !== 'stickerMessage' || !m.msg) return
         const allKeys = m.message ? Object.keys(m.message).join(',') : '-'
@@ -510,7 +542,49 @@ handler.before = async function (m) {
             `[figsom-canal][stk-direto] audio=${!!m.msg.audioMessage} mim=${m.msg.mimetype}` +
             ` | msgKeys=${allKeys} | stkKeys=${Object.keys(m.msg).join(',')}`
         )
-    } catch {}
+
+        const p = pendentes.get(m.sender)
+        if (!p) return
+        if (Date.now() >= p.until) {
+            pendentes.delete(m.sender)
+            return
+        }
+        pendentes.delete(m.sender)
+
+        const conn = ctx?.conn || m.conn
+        const data = readData()
+        const alvo = (data.lista || [])[p.num - 1]
+        if (!alvo) {
+            return m.reply(`❌ Canal ${p.num} não existe na lista. Rode !listacanal.`).catch(() => {})
+        }
+        const stickerBuf = await m.download()
+        if (!stickerBuf) return
+
+        let audioBuf = null
+        const emb = m.msg.audioMessage
+        if (emb) {
+            try {
+                const raw = await baixarAudio(emb)
+                if (raw?.length) audioBuf = await toSoundStickerAudio(raw, emb.mimetype || 'audio/ogg')
+            } catch (e) {
+                console.error('[figsom-canal] audio direto:', e.message)
+            }
+        }
+
+        const content = { sticker: stickerBuf, isAnimated: !!m.msg.isAnimated }
+        if (audioBuf) content.stickerAudio = audioBuf
+        await conn.sendMessage(alvo.jid, content)
+
+        await m.react('✅').catch(() => {})
+        m.reply(
+            `✅ *Figurinha${audioBuf ? ' com som' : ''} enviada ao canal ${p.num}!*\n\n` +
+            `📛 ${nomeTxt(alvo.nome) || 'Sem nome'}\n🆔 \`${alvo.jid}\`` +
+            (audioBuf ? '' : '\n⚠️ _Essa não tinha áudio_')
+        ).catch(() => {})
+        console.log(`[figsom-canal] enviado via 2o passo → canal ${p.num} (audio=${!!audioBuf})`)
+    } catch (e) {
+        console.error('[figsom-canal][before]', e)
+    }
 }
 
 handler.help = ['listacanal', 'figsom1', 'setcanalfig']
