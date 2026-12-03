@@ -154,6 +154,29 @@ function papelDe(meta) {
     return String(meta?.viewer_metadata?.role || '').toUpperCase()
 }
 
+function nomeTxt(n) {
+    if (!n) return ''
+    if (typeof n === 'string') return n
+    return n.text || n.value || n.title || ''
+}
+
+function nomeDe(meta) {
+    return nomeTxt(meta?.name ?? meta?.thread_metadata?.name)
+}
+
+// Conteúdo cru do quoted (objetos originais, sem JSON copy) — preserva os
+// bytes do mediaKey para poder baixar o áudio embutido da figurinha.
+function quotedRaw(m) {
+    try {
+        const msg = m?.message || {}
+        for (const k of Object.keys(msg)) {
+            const ci = msg[k]?.contextInfo?.quotedMessage
+            if (ci) return ci
+        }
+    } catch {}
+    return null
+}
+
 function inscritosDe(meta) {
     return meta?.subscribers ?? meta?.thread_metadata?.subscribers_count ?? null
 }
@@ -213,7 +236,7 @@ async function cmdListar(m, conn, usedPrefix) {
             if (!primeirasKeys) primeirasKeys = Object.keys(meta).join(',')
             return {
                 jid: meta.id,
-                nome: meta.name || 'Sem nome',
+                nome: nomeDe(meta) || 'Sem nome',
                 inscritos: inscritosDe(meta),
                 papel: papelDe(meta)
             }
@@ -276,7 +299,7 @@ async function cmdAdd(m, conn, args, usedPrefix) {
         return m.reply('❌ *Link/JID de canal inválido ou não encontrado.*')
     }
 
-    const nome = res.meta?.name || ''
+    const nome = nomeDe(res.meta)
     const papel = papelDe(res.meta)
     const novo = addCanal(res.jid, 'manual', nome)
 
@@ -314,14 +337,13 @@ async function cmdEnviar(m, conn, args, usedPrefix, command, num) {
                 const papel = papelDe(meta)
                 if (papel === 'SUBSCRIBER' || papel === 'GUEST') {
                     await m.react('❌')
-                    return m.reply(`❌ *O bot não é mais admin de "${alvo.nome || alvo.jid}"* (papel: ${papel}).\nRode ${usedPrefix}listacanal.`)
+                    return m.reply(`❌ *O bot não é mais admin de "${nomeTxt(alvo.nome) || alvo.jid}"* (papel: ${papel}).\nRode ${usedPrefix}listacanal.`)
                 }
             }
         } catch {}
 
         const q = m.quoted
         const qInfo = q ? mediaInfo(q) : { mime: '', isImage: false, isAudio: false }
-        const qMsg = q?.msg || {}
         const mInfo = mediaInfo(m)
 
         let stickerBuf = null
@@ -329,13 +351,23 @@ async function cmdEnviar(m, conn, args, usedPrefix, command, num) {
         let isAnim = false
 
         // 1) figurinha respondida (com áudio embutido campo 26, ou sem)
-        if (q && (/webp/.test(qInfo.mime) || qMsg.audioMessage)) {
+        if (q && (/webp/.test(qInfo.mime) || q.mtype === 'stickerMessage')) {
             stickerBuf = await q.download()
-            isAnim = !!qMsg.isAnimated
-            if (qMsg.audioMessage) {
+            isAnim = !!q.isAnimated
+            const rq = quotedRaw(m)
+            const emb =
+                rq?.stickerMessage?.audioMessage ||
+                q.mediaMessage?.stickerMessage?.audioMessage ||
+                q.audioMessage ||
+                null
+            console.log(
+                `[figsom-canal][dbg] quoted sticker | mtype=${q.mtype} | audioRaw=${!!rq?.stickerMessage?.audioMessage}` +
+                ` | audioJson=${!!q.audioMessage} | isAnim=${isAnim} | qKeys=${Object.keys(q).slice(0, 18).join(',')}`
+            )
+            if (emb) {
                 try {
-                    const raw = await baixarAudio(qMsg.audioMessage)
-                    if (raw?.length) audioBuf = await toSoundStickerAudio(raw, qMsg.audioMessage.mimetype || 'audio/ogg')
+                    const raw = await baixarAudio(emb)
+                    if (raw?.length) audioBuf = await toSoundStickerAudio(raw, emb.mimetype || 'audio/ogg')
                 } catch (e) {
                     console.error('[figsom-canal] audio embutido:', e.message)
                 }
@@ -396,7 +428,7 @@ async function cmdEnviar(m, conn, args, usedPrefix, command, num) {
                     `> Responda uma *figurinha com som* com *${usedPrefix + command}*\n` +
                     `> Ou envie um *vídeo com som* com a legenda *${usedPrefix + command}*\n` +
                     `> Ou responda a um *áudio/PTT* com uma *imagem/vídeo/GIF*\n\n` +
-                    `📺 Canal: *${alvo.nome || alvo.jid}*\n` +
+                    `📺 Canal: *${nomeTxt(alvo.nome) || alvo.jid}*\n` +
                     `Vídeo/GIF: até ${MAX_VIDEO_SECONDS}s. Áudio: até ${MAX_AUDIO_SECONDS}s.`
                 )
             }
@@ -425,7 +457,7 @@ async function cmdEnviar(m, conn, args, usedPrefix, command, num) {
         if (m.chat !== alvo.jid) {
             m.reply(
                 `✅ *Figurinha com som enviada ao canal ${num}!*\n\n` +
-                `📛 ${alvo.nome || 'Sem nome'}\n🆔 \`${alvo.jid}\`` +
+                `📛 ${nomeTxt(alvo.nome) || 'Sem nome'}\n🆔 \`${alvo.jid}\`` +
                 (audioBuf ? '' : '\n⚠️ _Figurinha sem áudio (a original não tinha som)_')
             )
         }
