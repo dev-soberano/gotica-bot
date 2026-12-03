@@ -29,11 +29,12 @@ const MAX_VIDEO_SECONDS = 10
 // Cache de figurinhas com som já recebidas (id da mensagem -> áudio cru)
 // O WhatsApp não repassa o áudio na mensagem de resposta (campo 134 some do
 // quotedMessage), então guardamos o original visto para recuperar o som.
-const somCache = new Map()
+// Fica no globalThis para sobreviver a hot-reload dos plugins (mesmo Map).
+const somCache = globalThis.__somCache = globalThis.__somCache || new Map()
 const MAX_SOM_CACHE = 200
 
 // Fluxo em 2 passos: !figsomN pediu -> usuário manda a figurinha direto
-const pendentes = new Map() // sender -> { num, until }
+const pendentes = globalThis.__somPendentes = globalThis.__somPendentes || new Map() // sender -> { num, until }
 const PENDENTE_MS = 5 * 60 * 1000
 
 // Sementes: canais que o bot já recebeu mensagem (vistos nos logs)
@@ -551,6 +552,13 @@ handler.before = async function (m, ctx) {
             `[figsom-canal][stk-direto] audio=${!!m.msg.audioMessage} mim=${m.msg.mimetype}` +
             ` | msgKeys=${allKeys} | stkKeys=${Object.keys(m.msg).join(',')}`
         )
+
+        // cacheia o áudio de TODA figurinha com som recebida — o before() roda
+        // em toda mensagem (sobrevive a restart), não depende do tracker upsert
+        if (m.msg.audioMessage && m.id) {
+            somCache.set(m.id, { audio: { ...m.msg.audioMessage } })
+            while (somCache.size > MAX_SOM_CACHE) somCache.delete(somCache.keys().next().value)
+        }
 
         const p = pendentes.get(m.sender)
         if (!p) return

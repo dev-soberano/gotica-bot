@@ -28,23 +28,10 @@ function audioOriginal(m) {
   return null
 }
 
-let cooldowns = {}
-const TARGET_JID_DONO = '240041947357401@lid'
-const DONO_PHONE = '556391330669'
-
 let handler = async (m, { conn, usedPrefix, command }) => {
   const nomeUser = m.pushName || 'Explorador'
-  const eDono = (m.sender.includes(DONO_PHONE) || m.sender === TARGET_JID_DONO)
 
-  // REGRA SOBERANA: Leandro sem tempo de espera
-  if (!eDono) {
-    const tempoEspera = 60 * 1000
-    if (cooldowns[m.sender] && Date.now() - cooldowns[m.sender] < tempoEspera) {
-      let restante = Math.ceil((cooldowns[m.sender] + tempoEspera - Date.now()) / 1000)
-      return m.reply(`*⚠️ AGUARDE:* Olá ${nomeUser}, aguarde ${restante}s para usar o take novamente.`)
-    }
-    cooldowns[m.sender] = Date.now()
-  }
+  // sem cooldown: pode renomear quantas figurinhas quiser, direto
 
   if (!m.quoted) return m.reply(`*Responda a uma figurinha para colocar seus créditos nela!* \n\n> Exemplo: Responda a um sticker com *${usedPrefix + command}*`);
 
@@ -65,6 +52,10 @@ let handler = async (m, { conn, usedPrefix, command }) => {
     const content = { sticker: exif }
     const emb = audioOriginal(m)
     if (emb) content.stickerAudioRaw = emb
+    console.log(
+      `[take] audio=${!!emb} src=${emb ? 'encontrado' : 'NAO-ENCONTRADO'}` +
+      ` | quotedId=${m.quoted?.id || '-'} | cacheSize=${globalThis.__somCache?.size ?? 0}`
+    )
 
     await conn.sendMessage(m.chat, content, { quoted: m });
     await m.react('✅')
