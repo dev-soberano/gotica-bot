@@ -14,7 +14,7 @@ import fs from 'fs'
 import path from 'path'
 import axios from 'axios'
 import { downloadContentFromMessage } from '@whiskeysockets/baileys'
-import { sticker } from '../lib/sticker.js'
+import { sticker, addExif } from '../lib/sticker.js'
 import {
     toSoundStickerAudio,
     toAnimatedWebP,
@@ -265,6 +265,18 @@ async function baixarAudio(msg) {
     return Buffer.concat(chunks)
 }
 
+// Take automático antes de enviar ao canal (igual ao !take): packname =
+// nome do dono que usou o comando, author = nome do bot. O addExif substitui
+// o EXIF existente (webpmux não duplica), então vale pra qualquer figurinha.
+async function takeAutomatico(buf, pushName) {
+    try {
+        return await addExif(buf, pushName || 'Explorador', 'Gotica Bot💋')
+    } catch (e) {
+        console.error('[figsom-canal] take:', e.message)
+        return buf // sem rename é melhor do que não enviar
+    }
+}
+
 // ---------- comandos ----------
 
 async function cmdListar(m, conn, usedPrefix) {
@@ -504,6 +516,9 @@ async function cmdEnviar(m, conn, args, usedPrefix, command, num) {
             return m.reply(`❌ Não consegui baixar a figurinha. Responda uma figurinha com som com *${usedPrefix + command}*.`)
         }
 
+        // Rename estilo !take: chega no canal já com os créditos do dono
+        stickerBuf = await takeAutomatico(stickerBuf, m.pushName)
+
         const isNews = String(alvo.jid).endsWith('@newsletter')
         const content = { sticker: stickerBuf, isAnimated: isAnim }
         let temSom = !!(embRaw || audioBuf)
@@ -636,7 +651,9 @@ handler.before = async function (m, ctx) {
         // mídia própria do post (canal) ou referência original (fora de canal)
         const emb = m.msg.audioMessage
         const isNews = String(alvo.jid).endsWith('@newsletter')
-        const content = { sticker: stickerBuf, isAnimated: !!m.msg.isAnimated }
+        // Take automático (igual ao !take) — mesmo no 2º passo
+        const stkBuf = await takeAutomatico(stickerBuf, m.pushName)
+        const content = { sticker: stkBuf, isAnimated: !!m.msg.isAnimated }
         let temSom = false
         if (isNews && emb) {
             // canal: precisa de mídia própria do post — baixa e re-encoda
