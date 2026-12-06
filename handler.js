@@ -578,6 +578,26 @@ export async function handler(chatUpdate) {
             const args = noPrefix.split` `.slice(1)
             const text = args.join(' ')
 
+            // --- [ BLACKLIST GLOBAL ] Usuario na lista negra nao usa comandos ---
+            if (!isOwnerAny) {
+                try {
+                    const blPath = join(process.cwd(), 'src', 'dados', 'blacklist.json')
+                    if (existsSync(blPath)) {
+                        const blData = JSON.parse(readFileSync(blPath, 'utf-8'))
+                        const blUsers = (blData && blData.usuarios) || {}
+                        const blKey = [senderNum, senderNumParaDono].find(k => k && blUsers[k])
+                        if (blKey) {
+                            const blEntry = blUsers[blKey] || {}
+                            const blWhen = new Date(blEntry.adicionadoEm || Date.now()).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })
+                            const blMsg = '🚫 Voce esta na blacklist global e nao pode usar comandos.\n\nMotivo: ' + (blEntry.motivo || 'Nao especificado') + '\nAdicionado por: ' + (blEntry.adicionadoPor || 'Desconhecido') + '\nData: ' + blWhen
+                            return await this.sendMessage(m.chat, { text: blMsg, mentions: [sender] }, { quoted: m })
+                        }
+                    }
+                } catch (blErr) {
+                    console.error('[BLACKLIST] erro ao verificar:', blErr)
+                }
+            }
+
             let groupMetadata = {}
             if (m.isGroup) {
                 groupMetadata = await this.groupMetadata(m.chat).catch(() => ({}))
