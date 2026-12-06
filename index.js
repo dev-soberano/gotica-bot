@@ -237,25 +237,39 @@ const connectionOptions = {
 }
 global.conn = makeWASocket(connectionOptions);
 
-// --- [ CONEXÃO RÁPIDA / LIMPA ] ---
-// Listener registrado ANTES do carregamento dos plugins: o QR e o código
-// de pareamento aparecem na hora em que a opção é escolhida.
+// qrExposto: evita expor o QR duas vezes (usado no connectionUpdate)
 let qrExposto = false
-global.conn.ev.on('connection.update', async ({ qr, connection }) => {
-    if (usePairingCode) {
-        if (!global.conn.authState?.creds?.registered && connection !== 'close') {
-            solicitarCodigoPareamento()
+
+// --- [ LISTENER ANTECIPADO DE CONEXÃO ] ---
+// O evento connection.update (que traz o QR) pode disparar ANTES de o
+// reloadHandler registrar o listener completo, porque o loadPlugins logo
+// abaixo leva alguns segundos. Registrar aqui, logo após o makeWASocket,
+// faz o QR aparecer na hora. Os eventos também ficam guardados e são
+// reprocessados assim que o listener completo é registrado (ver replay
+// dentro do reloadHandler).
+const earlySock = global.conn
+earlySock._earlyConnUpdates = []
+earlySock.ev.on('connection.update', (update) => {
+    try {
+        const { qr, connection } = update || {}
+        if (usePairingCode) {
+            // Código de pareamento: pede na hora, sem esperar os plugins.
+            if (!earlySock.authState?.creds?.registered && connection !== 'close') {
+                solicitarCodigoPareamento()
+            }
+        } else if (qr && !qrExposto) {
+            // QR: mostra na hora em que o WhatsApp envia (não espera plugins).
+            qrExposto = true
+            console.log(chalk.bold.yellow("\n[!] Escaneie o QR Code abaixo para conectar:"))
+            try {
+                qrcodeTerminal.generate(qr, { small: true })
+            } catch (err) {
+                console.log(chalk.gray(`QR Data: ${qr}`))
+            }
         }
-        return
-    }
-    if (qr && !jaConectado && !qrExposto) {
-        qrExposto = true
-        console.log(chalk.bold.yellow("\n[!] Escaneie o QR Code abaixo para conectar:"))
-        try {
-            qrcodeTerminal.generate(qr, { small: true })
-        } catch (err) {
-            console.log(chalk.gray(`QR Data: ${qr}`))
-        }
+        if (earlySock._earlyConnUpdates) earlySock._earlyConnUpdates.push(update)
+    } catch (e) {
+        console.error('[EARLY CONNECTION UPDATE]', e?.message || e)
     }
 })
 
@@ -1018,6 +1032,16 @@ global.reloadHandler = async function (restatConn) {
 
     global.conn.ev.on('messages.upsert', global.conn.handler)
     global.conn.ev.on('group-participants.update', global.conn.participantsUpdate)
+    // Reprocessa eventos de conexão que chegaram antes deste listener
+    // (ex.: QR mostrado pelo listener antecipado, "Bot Online", "close").
+    if (global.conn._earlyConnUpdates) {
+        const _pendentes = global.conn._earlyConnUpdates.splice(0)
+        global.conn._earlyConnUpdates = null
+        for (const _upd of _pendentes) {
+            try { await global.conn.connectionUpdate(_upd) } catch (e) {}
+        }
+    }
+
     global.conn.ev.on('connection.update', global.conn.connectionUpdate)
     global.conn.ev.on('creds.update', global.conn.credsUpdate)
     global.conn.ev.on('call', global.conn.callHandler)
@@ -1069,8 +1093,6 @@ async function loadPlugins() {
     const total = readdirSync(pluginFolder).filter(f => f.endsWith('.js')).length
     if (loadErrors) {
         console.error(chalk.redBright(`[PLUGINS] ${loadErrors} de ${total} plugins falharam ao carregar.`))
-    } else {
-        console.log(chalk.greenBright(`[PLUGINS] ${total} plugins carregados com sucesso.`))
     }
 }
 
