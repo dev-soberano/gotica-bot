@@ -242,7 +242,7 @@ const handler = async (m, { conn, usedPrefix, command, args, isOwner, isAdmin, i
             const content = fs.readFileSync(caminho, 'utf-8');
             jsonGp = content ? JSON.parse(content) : [];
           }
-          if (!Array.isArray(jsonGp)) jsonGp = [];
+          if (!Array.isArray(jsonGp)) jsonGp = (jsonGp && typeof jsonGp === 'object') ? [jsonGp] : [];
           if (!jsonGp[0] || typeof jsonGp[0] !== 'object') jsonGp[0] = {};
 
           jsonGp[0][type] = isEnable;

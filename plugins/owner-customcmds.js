@@ -51,8 +51,12 @@ function getGroupData(chatId) {
 
 function saveGroupData(filePath, data) {
     try {
-        // Garante que sempre salva como Objeto padrão para unificar com o resto do bot
-        fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf-8')
+        // Salva sempre como Array [ {...} ] — mesmo formato do setGp/gravarGrupo.
+        // Salvar como Objeto puro causava "guerra de formatos": os outros
+        // sistemas liam, viam que nao era array e resetavam o arquivo,
+        // apagando noprefix/noprefix_list na primeira ocasioes.
+        const payload = Array.isArray(data) ? data : [data]
+        fs.writeFileSync(filePath, JSON.stringify(payload, null, 2), 'utf-8')
         return true
     } catch (e) {
         console.error('[GRUPO JSON] Erro ao salvar:', e)

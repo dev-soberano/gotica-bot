@@ -29,7 +29,7 @@ function getGroupConfig(mChat) {
   if (existsSync(filePath)) {
     try {
       dataGp = JSON.parse(readFileSync(filePath, 'utf-8'))
-      if (!Array.isArray(dataGp) || dataGp.length === 0) dataGp = [{}]
+      if (Array.isArray(dataGp)) { if (!dataGp.length) dataGp = [{}] } else dataGp = (dataGp && typeof dataGp === 'object') ? [dataGp] : [{}]
     } catch (e) {
       dataGp = [{}]
     }

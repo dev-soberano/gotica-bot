@@ -21,9 +21,7 @@ let handler = async (m, { conn }) => {
     if (existsSync(filePath)) {
         try {
             dataGp = JSON.parse(readFileSync(filePath, 'utf-8'))
-            if (!Array.isArray(dataGp) || dataGp.length === 0) {
-                dataGp = [{ exit: { enabled: false } }]
-            }
+            if (Array.isArray(dataGp)) { if (!dataGp.length) dataGp = [{ exit: { enabled: false } }] } else dataGp = (dataGp && typeof dataGp === 'object') ? [dataGp] : [{ exit: { enabled: false } }]
         } catch (e) {
             dataGp = [{ exit: { enabled: false } }]
         }

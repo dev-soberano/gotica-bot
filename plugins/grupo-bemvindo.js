@@ -21,9 +21,7 @@ let handler = async (m, { conn, usedPrefix }) => {
     if (existsSync(filePath)) {
         try {
             dataGp = JSON.parse(readFileSync(filePath, 'utf-8'))
-            if (!Array.isArray(dataGp) || dataGp.length === 0) {
-                dataGp = [{ bemvindo: false }]
-            }
+            if (Array.isArray(dataGp)) { if (!dataGp.length) dataGp = [{ bemvindo: false }] } else dataGp = (dataGp && typeof dataGp === 'object') ? [dataGp] : [{ bemvindo: false }]
         } catch (e) {
             dataGp = [{ bemvindo: false }]
         }

@@ -27,7 +27,7 @@ let handler = async (m, { conn, text, isAdmin, isOwner }) => {
             jsonGp = content ? JSON.parse(content) : []
         } catch (e) { jsonGp = [] }
     }
-    if (!Array.isArray(jsonGp)) jsonGp = []
+    if (!Array.isArray(jsonGp)) jsonGp = (jsonGp && typeof jsonGp === 'object') ? [jsonGp] : []
     if (!jsonGp[0] || typeof jsonGp[0] !== 'object') jsonGp[0] = {}
     if (!jsonGp[0].antiroubo) jsonGp[0].antiroubo = { active: false, permitidos: [] }
 
