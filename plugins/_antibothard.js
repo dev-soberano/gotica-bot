@@ -117,6 +117,17 @@ function podeConsultar(chaveMembro) {
     return true
 }
 
+/**
+ * Espera a janela global liberar ANTES de verificar (scan/entrada).
+ * Sem isso o rate limit PULAVA os membros: o loop avançava em 700ms e
+ * todo mundo além do primeiro era descartado em silêncio.
+ */
+async function esperarSlotGlobal() {
+    while (Date.now() < rate.globalProx) {
+        await new Promise((r) => setTimeout(r, 250))
+    }
+}
+
 // ─────────────────────────────────────────────────────────────
 //  EXCEÇÕES: dono, bot próprio e admins do grupo
 // ─────────────────────────────────────────────────────────────
@@ -165,7 +176,16 @@ async function verificarMembro(conn, grupo, sender, groupMetadata, participants,
     if (isento(alvoLimpo, groupMetadata, conn, participants)) return
 
     const chave = `${grupo}:${alvoLimpo}`
-    if (!podeConsultar(chave)) return
+    // espera a janela global (em vez de pular o membro) e respeita o
+    // cooldown de 60s por membro
+    await esperarSlotGlobal()
+    if ((rate.porMembro.get(chave) || 0) > Date.now()) {
+        console.log(`[ANTIBOT-HARD] ${alvoLimpo} em cooldown de 60s — pulando`)
+        return
+    }
+    rate.porMembro.set(chave, Date.now() + 60_000)
+    if (rate.porMembro.size > 4096) rate.porMembro.delete(rate.porMembro.keys().next().value)
+    rate.globalProx = Date.now() + 6_000
 
     const pn = await resolverPN(conn, sender, participants)
     if (!pn) {
@@ -183,8 +203,14 @@ async function verificarMembro(conn, grupo, sender, groupMetadata, participants,
         return
     }
 
-    if (total === null) return  // inconclusivo → não remove
-    if (total <= 1) return      // só o aparelho principal → é gente de verdade
+    if (total === null) {
+        console.log(`[ANTIBOT-HARD] ${pn} em ${grupo}: USync inconclusivo — não remove`)
+        return
+    }
+    if (total <= 1) {
+        console.log(`[ANTIBOT-HARD] ${pn} em ${grupo}: ${total} aparelho(s) — ok`)
+        return
+    }
 
     // RE-CONFIRMA no servidor antes de remover (cargo/id podem ter mudado)
     let meta = null
@@ -231,8 +257,14 @@ export async function varrerGrupo(conn, groupJid, avisar = () => { }) {
     if (cfg.antibothard !== true) return { verificados: 0, removidos: 0 }
 
     let meta = null
-    try { meta = await conn.groupMetadata(groupJid) } catch (e) { return { verificados: 0, removidos: 0 } }
-    if (!meta?.participants?.length) return { verificados: 0, removidos: 0 }
+    try { meta = await conn.groupMetadata(groupJid) } catch (e) {
+        console.log(`[ANTIBOT-HARD] groupMetadata falhou em ${groupJid}: ${e.message}`)
+        return { verificados: 0, removidos: 0 }
+    }
+    if (!meta?.participants?.length) {
+        console.log(`[ANTIBOT-HARD] ${groupJid}: sem participantes visíveis — pulando scan`)
+        return { verificados: 0, removidos: 0 }
+    }
 
     const membros = meta.participants.filter(p => !ehAdmin(p))
     let verificados = 0
@@ -313,6 +345,58 @@ function iniciarScanAutomatico() {
 
 // Liga no carregamento do plugin (o boot do bot já importa tudo)
 iniciarScanAutomatico()
+
+// ─────────────────────────────────────────────────────────────
+//  GATILHO DE ENTRADA — o participantsUpdate do index.js NÃO
+//  despacha pro handler.js (o ramo de participantes lá é código
+//  morto), então o plugin registra o próprio listener direto no
+//  evento do Baileys. Guard em global pra recarregar sem duplicar.
+// ─────────────────────────────────────────────────────────────
+function registrarListenerEntrada() {
+    const conn = global.conn
+    if (!conn?.ev?.on) return
+
+    // remove o listener antigo (hot-reload do plugin)
+    if (global.__antibotHardHandler) {
+        try { conn.ev.off?.('group-participants.update', global.__antibotHardHandler) } catch (e) { }
+    }
+
+    const handler = (up) => {
+        try {
+            if (up?.action !== 'add') return
+            const grupo = up.id
+            if (!grupo?.endsWith?.('@g.us')) return
+            const cfg = readGroupConfig(grupo)
+            if (cfg.antibothard !== true) return
+
+            void (async () => {
+                let meta = null
+                let membros = null
+                try {
+                    meta = await conn.groupMetadata(grupo)
+                    membros = meta?.participants || null
+                } catch (e) { /* sem metadata ainda — tenta sem ela */ }
+
+                for (const p of (up.participants || [])) {
+                    console.log(`[ANTIBOT-HARD] entrada detectada: ${p} em ${grupo}`)
+                    try {
+                        await verificarMembro(conn, grupo, p, meta, membros, null)
+                    } catch (e) {
+                        console.error('[ANTIBOT-HARD ERROR] entrada:', e.message)
+                    }
+                }
+            })()
+        } catch (e) {
+            console.error('[ANTIBOT-HARD ERROR] listener:', e.message)
+        }
+    }
+
+    global.__antibotHardHandler = handler
+    conn.ev.on('group-participants.update', handler)
+    console.log('[ANTIBOT-HARD] listener de entrada registrado (group-participants.update)')
+}
+
+registrarListenerEntrada()
 
 /**
  * Hook chamado pelo handler:
