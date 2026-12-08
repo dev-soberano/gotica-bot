@@ -1021,7 +1021,8 @@ global.reloadHandler = async function (restatConn) {
             isReconnecting = false
 
             if (reason === DisconnectReason.loggedOut) {
-                console.log(chalk.bgRed.white(" [!] SESSÃO DESLOGADA. Apague a pasta de sessão e escaneie novamente. "))
+                console.log(chalk.bgRed.white(" [!] SESSÃO DESLOGADA (401) — mantendo tentativas de reconexão. Se não voltar, pare o bot e re-escaneie o QR. "))
+                scheduleReconnect()
                 return
             }
             scheduleReconnect()
