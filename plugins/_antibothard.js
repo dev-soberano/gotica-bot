@@ -164,6 +164,10 @@ async function resolverPN(conn, sender, participants) {
             if (real.endsWith('@s.whatsapp.net')) return pessoa(real)
         }
     } catch (e) { }
+    // Último recurso: o próprio LID. O WhatsApp entrega quem acabou de
+    // entrar como @lid e o USync aceita consultar pelo lid direto — sem
+    // isso a entrada nunca era verificada ("sem número resolvido").
+    if (s.endsWith('@lid')) return pessoa(s)
     return ''
 }
 
@@ -301,7 +305,7 @@ export async function varrerGrupo(conn, groupJid, avisar = () => { }) {
 //  depois de entrar (sem evento de entrada novo).
 //  Guard em global pra não acumular timers quando o plugin recarrega.
 // ─────────────────────────────────────────────────────────────
-export const INTERVALO_SCAN_MS = 10 * 60 * 1000 // 10 minutos
+export const INTERVALO_SCAN_MS = 60 * 1000 // 1 minuto
 
 let scanEmAndamento = false
 
@@ -356,7 +360,16 @@ function registrarListenerEntrada() {
     const conn = global.conn
     if (!conn?.ev?.on) return
 
-    // remove o listener antigo (hot-reload do plugin)
+    // remove QUALQUER listener antigo deste plugin (hot-reload ou
+    // módulo carregado 2x) — senão a entrada dispara em duplicidade
+    try {
+        const atuais = conn.ev.listeners?.('group-participants.update') || []
+        for (const h of atuais) {
+            if (h?.__antibotHard) {
+                try { conn.ev.off('group-participants.update', h) } catch (e) { }
+            }
+        }
+    } catch (e) { }
     if (global.__antibotHardHandler) {
         try { conn.ev.off?.('group-participants.update', global.__antibotHardHandler) } catch (e) { }
     }
@@ -391,6 +404,7 @@ function registrarListenerEntrada() {
         }
     }
 
+    handler.__antibotHard = true
     global.__antibotHardHandler = handler
     conn.ev.on('group-participants.update', handler)
     console.log('[ANTIBOT-HARD] listener de entrada registrado (group-participants.update)')
