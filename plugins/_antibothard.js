@@ -263,6 +263,57 @@ export async function varrerGrupo(conn, groupJid, avisar = () => { }) {
     return { verificados, removidos }
 }
 
+// ─────────────────────────────────────────────────────────────
+//  SCAN AUTOMÁTICO — varre os grupos com antibothard ligado de tempos
+//  em tempos. Pega quem já estava no grupo e quem CONECTOU A BOT
+//  depois de entrar (sem evento de entrada novo).
+//  Guard em global pra não acumular timers quando o plugin recarrega.
+// ─────────────────────────────────────────────────────────────
+export const INTERVALO_SCAN_MS = 10 * 60 * 1000 // 10 minutos
+
+let scanEmAndamento = false
+
+function listarGruposAtivos() {
+    try {
+        if (!fs.existsSync(DB_DIR)) return []
+        return fs.readdirSync(DB_DIR)
+            .filter(f => f.endsWith('.json'))
+            .map(f => f.slice(0, -'.json'.length))
+            .filter(gid => gid.endsWith('@g.us'))
+            .filter(gid => readGroupConfig(gid).antibothard === true)
+    } catch (e) {
+        return []
+    }
+}
+
+function iniciarScanAutomatico() {
+    if (global.__antibotHardScan) return // já está rodando (plugin recarregado)
+    global.__antibotHardScan = setInterval(async () => {
+        if (scanEmAndamento) return // rodada anterior ainda rolando
+        const conn = global.conn
+        if (!conn?.user) return // ainda não conectou
+        const grupos = listarGruposAtivos()
+        if (!grupos.length) return
+
+        scanEmAndamento = true
+        console.log(`[ANTIBOT-HARD] scan automático: ${grupos.length} grupo(s) ativo(s)`)
+        try {
+            for (const gid of grupos) {
+                await varrerGrupo(conn, gid)
+                await new Promise(r => setTimeout(r, 2000)) // respiro entre grupos
+            }
+        } catch (e) {
+            console.error('[ANTIBOT-HARD] erro no scan automático:', e.message)
+        } finally {
+            scanEmAndamento = false
+        }
+    }, INTERVALO_SCAN_MS)
+    console.log(`[ANTIBOT-HARD] scan automático agendado (a cada ${INTERVALO_SCAN_MS / 60000} min)`)
+}
+
+// Liga no carregamento do plugin (o boot do bot já importa tudo)
+iniciarScanAutomatico()
+
 /**
  * Hook chamado pelo handler:
  *  - ENTRADA de membro (fakeM com messageStubType ADD)

@@ -111,7 +111,8 @@ let handler = async (m, { conn, args, isAdmin, isOwner }) => {
             `*🛡️ ANTI-BOT HARD*\n\n` +
             `_Status atual:_ ${ativoAtual ? '*ATIVADO* ✅' : '*DESATIVADO* ❌'}\n\n` +
             `_O que ele faz:_\n> Bane na ENTRADA quem tiver aparelho vinculado a bot/WhatsApp Web. Admins, dono e o próprio bot ficam isentos.\n\n` +
-            `_Pra usar:_\n> *!antibothard on*\n> *!antibothard off*\n> *!antibothard scan* (varre os membros atuais)`
+            `_Scan automático:_ a cada *10 minutos* (pega quem conectou a bot depois de entrar).\n\n` +
+            `_Pra usar:_\n> *!antibothard on*\n> *!antibothard off*\n> *!antibothard scan* (varre agora)`
         return sendComBotao(conn, m.chat, texto, m)
     }
 
