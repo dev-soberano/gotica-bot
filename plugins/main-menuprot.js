@@ -95,6 +95,7 @@ function buildProtList(chatId, _p) {
         { cmd: 'antiflood', name: 'ANTI-FLOOD', desc: 'Evita spam de mensagens repetidas.' },
         { cmd: 'antipagamento', name: 'ANTI-PAGAMENTO', desc: 'Bloqueia solicitações de pagamentos/PIX.' },
         { cmd: 'antibot', name: 'ANTI-BOT', desc: 'Expulsa outros bots que entrarem no grupo.' },
+        { cmd: 'antibothard', name: 'ANTI-BOT HARD', desc: 'Bane na entrada quem tem aparelho vinculado a bot/Web.' },
         { cmd: 'antifake', name: 'ANTI-FAKE', desc: 'Bloqueia números fakes e estrangeiros.' },
         { cmd: 'antitrabas', name: 'ANTI-TRAVA', desc: 'Apaga mensagens com travas/bugs.' },
         { cmd: 'antisticker', name: 'ANTI-STICKER', desc: 'Bloqueia figurinhas no grupo.' },
